@@ -20,6 +20,7 @@
 #include "PathGenerator.h"
 #include "Playerbots.h"
 #include "RaceMgr.h"
+#include "SpawnEntryUtil.h"
 #include "Talentspec.h"
 #include "TransportMgr.h"
 #include "TravelNode.h"
@@ -910,13 +911,16 @@ uint32 WorldPosition::getUnitsAggro(GuidVector& units, Player* bot)
 
 void FindPointCreatureData::operator()(CreatureData const& creatureData)
 {
-    if (!entry || creatureData.id == entry)
-        if ((!point || creatureData.mapid == point.GetMapId()) &&
-            (!radius || point.sqDistance(WorldPosition(creatureData.mapid, creatureData.posX, creatureData.posY,
-                                                       creatureData.posZ)) < radius * radius))
-        {
-            data.push_back(&creatureData);
-        }
+    // A spawn can roll several entries, so the filter also checks the spawn group and spawn entry lists.
+    if (entry && creatureData.id != entry && !PlayerbotSpawn::HasEntry(creatureData, entry))
+        return;
+
+    if ((!point || creatureData.mapid == point.GetMapId()) &&
+        (!radius || point.sqDistance(WorldPosition(creatureData.mapid, creatureData.posX, creatureData.posY,
+                                                   creatureData.posZ)) < radius * radius))
+    {
+        data.push_back(&creatureData);
+    }
 }
 
 void FindPointGameObjectData::operator()(GameObjectData const& gameobjectData)
@@ -1889,19 +1893,25 @@ void TravelMgr::LoadQuestTravelTable()
     sort(questIds.begin(), questIds.end());
 
     LOG_INFO("playerbots", "Loading units locations.");
+    std::vector<uint32> spawnEntries;
     for (auto& creatureData : WorldPosition().getCreaturesNear())
     {
         t_unit.type = 0;
-        t_unit.entry = creatureData->id;
         t_unit.map = creatureData->mapid;
         t_unit.x = creatureData->posX;
         t_unit.y = creatureData->posY;
         t_unit.z = creatureData->posZ;
         t_unit.o = creatureData->orientation;
 
-        entryCount[creatureData->id]++;
-
-        units.push_back(t_unit);
+        // One unit per possible entry, so every destination keeps the spawn alternatives.
+        spawnEntries.clear();
+        PlayerbotSpawn::AppendEntries(*creatureData, spawnEntries);
+        for (uint32 entry : spawnEntries)
+        {
+            t_unit.entry = entry;
+            entryCount[entry]++;
+            units.push_back(t_unit);
+        }
     }
 
     for (auto& unit : units)
@@ -2928,28 +2938,33 @@ void TravelMgr::LoadQuestTravelTable()
     {
         for (CreatureData const* cData : WorldPosition().getCreaturesNear())
         {
-            CreatureTemplate const* cInfo = sObjectMgr->GetCreatureTemplate(cData->id);
-            if (!cInfo)
-                continue;
+            std::vector<uint32> entries;
+            PlayerbotSpawn::AppendEntries(*cData, entries);
+            for (uint32 entry : entries)
+            {
+                CreatureTemplate const* cInfo = sObjectMgr->GetCreatureTemplate(entry);
+                if (!cInfo)
+                    continue;
 
-            WorldPosition point =
-                WorldPosition(cData->mapid, cData->posX, cData->posY, cData->posZ, cData->orientation);
+                WorldPosition point =
+                    WorldPosition(cData->mapid, cData->posX, cData->posY, cData->posZ, cData->orientation);
 
-            std::string name = cInfo->Name;
-            name.erase(remove(name.begin(), name.end(), ','), name.end());
-            name.erase(remove(name.begin(), name.end(), '\"'), name.end());
+                std::string name = cInfo->Name;
+                name.erase(remove(name.begin(), name.end(), ','), name.end());
+                name.erase(remove(name.begin(), name.end(), '\"'), name.end());
 
-            std::ostringstream out;
-            out << name << ",";
-            point.printWKT(out);
-            out << cInfo->maxlevel << ",";
-            out << cInfo->rank << ",";
-            out << cInfo->faction << ",";
-            out << cInfo->npcflag << ",";
-            out << point.getAreaName() << ",";
-            out << std::fixed;
+                std::ostringstream out;
+                out << name << ",";
+                point.printWKT(out);
+                out << cInfo->maxlevel << ",";
+                out << cInfo->rank << ",";
+                out << cInfo->faction << ",";
+                out << cInfo->npcflag << ",";
+                out << point.getAreaName() << ",";
+                out << std::fixed;
 
-            sPlayerbotAIConfig.Log("creatures.csv", out.str().c_str());
+                sPlayerbotAIConfig.Log("creatures.csv", out.str().c_str());
+            }
         }
     }
 
@@ -4722,15 +4737,19 @@ void TravelMgr::PrepareDestinationCache()
     uint32 bankerCount = 0;
 
     LOG_INFO("playerbots", "Preparing destination caches for {} levels...", maxLevel);
+    // A lootable spawn and the average level of the entry that makes it lootable.
+    struct LootSpawn
+    {
+        CreatureData const* data;
+        uint32 level;
+    };
+
     // Temporary map to group creatures by entry and area
-    std::map<std::tuple<uint16, int32, int32, int32>, std::vector<CreatureData>> tempLocsCache;
+    std::map<std::tuple<uint16, int32, int32, int32>, std::vector<LootSpawn>> tempLocsCache;
     std::map<uint32, std::map<uint32, std::vector<WorldLocation>>> tempCreatureCache;
+    std::vector<uint32> spawnEntries;
     for (auto const& [guid, creatureData] : sObjectMgr->GetAllCreatureData())
     {
-        CreatureTemplate const* creatureTemplate = sObjectMgr->GetCreatureTemplate(creatureData.id);
-        if (!creatureTemplate)
-            continue;
-
         uint16 mapId = creatureData.mapid;
         if (std::find(sPlayerbotAIConfig.RandomBotMaps.begin(), sPlayerbotAIConfig.RandomBotMaps.end(), mapId)
                       == sPlayerbotAIConfig.RandomBotMaps.end())
@@ -4740,7 +4759,6 @@ void TravelMgr::PrepareDestinationCache()
         float y = creatureData.posY;
         float z = creatureData.posZ;
         float orient = creatureData.orientation;
-        uint32 templateEntry = creatureData.id;
 
         Map* map = sMapMgr->FindMap(mapId, 0);
         if (!map)
@@ -4752,153 +4770,176 @@ void TravelMgr::PrepareDestinationCache()
 
         uint32 areaId = area->zone ? area->zone : area->ID;
 
-        // CREATURES
-        if (creatureTemplate->npcflag == 0 &&
-            creatureTemplate->lootid != 0 &&
-            creatureTemplate->maxlevel - creatureTemplate->minlevel < 3 &&
-            creatureTemplate->Entry != 32820 && creatureTemplate->Entry != 24196 &&
-            creatureTemplate->Entry != 30627 && creatureTemplate->Entry != 30617 &&
-            creatureData.spawntimesecs < 1000 &&
-            creatureTemplate->faction != 11 && creatureTemplate->faction != 71 &&
-            creatureTemplate->faction != 79 && creatureTemplate->faction != 85 &&
-            creatureTemplate->faction != 188 && creatureTemplate->faction != 1575 &&
-            (creatureTemplate->unit_flags & 256) == 0 &&
-            (creatureTemplate->unit_flags & 4096) == 0 &&
-            creatureTemplate->rank == 0)
-        {
-            int32 roundX = static_cast<int32>(std::lround(x / 50.0f));
-            int32 roundY = static_cast<int32>(std::lround(y / 50.0f));
-            int32 roundZ = static_cast<int32>(std::lround(z / 50.0f));
-            tempLocsCache[std::make_tuple(mapId, roundX, roundY, roundZ)].push_back(creatureData);
-            tempCreatureCache[templateEntry][areaId].push_back(WorldLocation(mapId, x, y, z));
-        }
-        // FLIGHT MASTERS
-        // Entry 29480 is Grimwing (Storm Peaks)
-        // Entry 3838 is Vesprystus in Rut'Theran. Need Travel Node system to resolve this one.
-        else if ((creatureTemplate->npcflag & UNIT_NPC_FLAG_FLIGHTMASTER ||
-                  creatureTemplate->npcflag & UNIT_NPC_FLAG_INNKEEPER) &&
-                creatureTemplate->Entry != 3838 && creatureTemplate->Entry != 29480)
-        {
-            FactionTemplateEntry const* factionEntry = sFactionTemplateStore.LookupEntry(creatureTemplate->faction);
-            bool forHorde = !(factionEntry->hostileMask & 4);
-            bool forAlliance = !(factionEntry->hostileMask & 2);
+        // A spawn can roll several entries. Classify every entry, but add the loot row once per location.
+        spawnEntries.clear();
+        PlayerbotSpawn::AppendEntries(creatureData, spawnEntries);
 
-            if (creatureTemplate->npcflag & UNIT_NPC_FLAG_FLIGHTMASTER)
+        bool lootSpawnAdded = false;
+        for (uint32 templateEntry : spawnEntries)
+        {
+            CreatureTemplate const* creatureTemplate = sObjectMgr->GetCreatureTemplate(templateEntry);
+            if (!creatureTemplate)
+                continue;
+
+            // CREATURES
+            if (creatureTemplate->npcflag == 0 &&
+                creatureTemplate->lootid != 0 &&
+                creatureTemplate->maxlevel - creatureTemplate->minlevel < 3 &&
+                creatureTemplate->Entry != 32820 && creatureTemplate->Entry != 24196 &&
+                creatureTemplate->Entry != 30627 && creatureTemplate->Entry != 30617 &&
+                creatureData.spawntimesecs < 1000 &&
+                creatureTemplate->faction != 11 && creatureTemplate->faction != 71 &&
+                creatureTemplate->faction != 79 && creatureTemplate->faction != 85 &&
+                creatureTemplate->faction != 188 && creatureTemplate->faction != 1575 &&
+                (creatureTemplate->unit_flags & 256) == 0 &&
+                (creatureTemplate->unit_flags & 4096) == 0 &&
+                creatureTemplate->rank == 0)
             {
-                WorldPosition pos(mapId, x, y, z, orient);
-                if (forHorde)
+                if (!lootSpawnAdded)
                 {
-                    FlightMasterInfo info;
-                    info.pos = pos;
-                    info.zoneId = areaId;
-                    info.taxiNodeId = sObjectMgr->GetNearestTaxiNode(x, y, z, mapId, TEAM_HORDE);
-                    info.templateEntry = templateEntry;
-                    info.dbGuid = guid;
-                    hordeFlightMasterCache[guid] = info;
+                    int32 roundX = static_cast<int32>(std::lround(x / 50.0f));
+                    int32 roundY = static_cast<int32>(std::lround(y / 50.0f));
+                    int32 roundZ = static_cast<int32>(std::lround(z / 50.0f));
+                    uint32 const level = (creatureTemplate->minlevel + creatureTemplate->maxlevel + 1) / 2;
+                    tempLocsCache[std::make_tuple(mapId, roundX, roundY, roundZ)].push_back({&creatureData, level});
+                    lootSpawnAdded = true;
                 }
+                tempCreatureCache[templateEntry][areaId].push_back(WorldLocation(mapId, x, y, z));
+            }
+            // FLIGHT MASTERS
+            // Entry 29480 is Grimwing (Storm Peaks)
+            // Entry 3838 is Vesprystus in Rut'Theran. Need Travel Node system to resolve this one.
+            else if ((creatureTemplate->npcflag & UNIT_NPC_FLAG_FLIGHTMASTER ||
+                      creatureTemplate->npcflag & UNIT_NPC_FLAG_INNKEEPER) &&
+                    creatureTemplate->Entry != 3838 && creatureTemplate->Entry != 29480)
+            {
+                FactionTemplateEntry const* factionEntry = sFactionTemplateStore.LookupEntry(creatureTemplate->faction);
+                bool forHorde = !(factionEntry->hostileMask & 4);
+                bool forAlliance = !(factionEntry->hostileMask & 2);
 
-                if (forAlliance)
+                if (creatureTemplate->npcflag & UNIT_NPC_FLAG_FLIGHTMASTER)
                 {
-                    FlightMasterInfo info;
-                    info.pos = pos;
-                    info.zoneId = areaId;
-                    info.taxiNodeId = sObjectMgr->GetNearestTaxiNode(x, y, z, mapId, TEAM_ALLIANCE);
-                    info.templateEntry = templateEntry;
-                    info.dbGuid = guid;
-                    allianceFlightMasterCache[guid] = info;
-                }
-                flightMastersCount++;
-
-                // Zones that have flight masters but no innkeepers — use flight master as hub
-                static const std::set<uint32> zonesWithoutInnkeeper = {
-                    AREA_BLASTED_LANDS,
-                    AREA_AZSHARA,
-                    AREA_WESTERN_PLAGUELANDS,
-                    AREA_BURNING_STEPPES,
-                    AREA_SEARING_GORGE,
-                    361,  // Felwood (47-57)
-                    490,  // Un'Goro Crater (49-56)
-                    AREA_CRYSTALSONG_FOREST,
-                    AREA_WINTERGRASP
-                };
-                if (zonesWithoutInnkeeper.count(areaId))
-                {
-                    LevelBracket bracket = zone2LevelBracket[areaId];
-                    WorldPosition loc(mapId, x + cos(orient) * 5.0f, y + sin(orient) * 5.0f, z + 0.5f, orient + M_PI);
-                    for (uint32 i = bracket.low; i <= bracket.high; i++)
+                    WorldPosition pos(mapId, x, y, z, orient);
+                    if (forHorde)
                     {
-                        if (forHorde)
-                            hordeHubsPerLevelCache[i].push_back(loc);
-                        if (forAlliance)
-                            allianceHubsPerLevelCache[i].push_back(loc);
+                        FlightMasterInfo info;
+                        info.pos = pos;
+                        info.zoneId = areaId;
+                        info.taxiNodeId = sObjectMgr->GetNearestTaxiNode(x, y, z, mapId, TEAM_HORDE);
+                        info.templateEntry = templateEntry;
+                        info.dbGuid = guid;
+                        hordeFlightMasterCache[guid] = info;
+                    }
+
+                    if (forAlliance)
+                    {
+                        FlightMasterInfo info;
+                        info.pos = pos;
+                        info.zoneId = areaId;
+                        info.taxiNodeId = sObjectMgr->GetNearestTaxiNode(x, y, z, mapId, TEAM_ALLIANCE);
+                        info.templateEntry = templateEntry;
+                        info.dbGuid = guid;
+                        allianceFlightMasterCache[guid] = info;
+                    }
+                    flightMastersCount++;
+
+                    // Zones that have flight masters but no innkeepers — use flight master as hub
+                    static const std::set<uint32> zonesWithoutInnkeeper = {
+                        AREA_BLASTED_LANDS,
+                        AREA_AZSHARA,
+                        AREA_WESTERN_PLAGUELANDS,
+                        AREA_BURNING_STEPPES,
+                        AREA_SEARING_GORGE,
+                        361,  // Felwood (47-57)
+                        490,  // Un'Goro Crater (49-56)
+                        AREA_CRYSTALSONG_FOREST,
+                        AREA_WINTERGRASP
+                    };
+                    if (zonesWithoutInnkeeper.count(areaId))
+                    {
+                        LevelBracket bracket = zone2LevelBracket[areaId];
+                        WorldPosition loc(mapId, x + cos(orient) * 5.0f, y + sin(orient) * 5.0f, z + 0.5f,
+                                          orient + M_PI);
+                        for (uint32 i = bracket.low; i <= bracket.high; i++)
+                        {
+                            if (forHorde)
+                                hordeHubsPerLevelCache[i].push_back(loc);
+                            if (forAlliance)
+                                allianceHubsPerLevelCache[i].push_back(loc);
+                        }
+                    }
+                }
+                else if (creatureTemplate->npcflag & UNIT_NPC_FLAG_INNKEEPER)
+                {
+                    // An innkeeper in a zone without a level bracket is not a hub, but the other
+                    // entries of this spawn may still be: only skip this entry's innkeeper handling.
+                    auto const bracketIt = zone2LevelBracket.find(areaId);
+                    if (bracketIt != zone2LevelBracket.end())
+                    {
+                        LevelBracket const& bracket = bracketIt->second;
+                        WorldPosition loc(mapId, x + cos(orient) * 5.0f, y + sin(orient) * 5.0f, z + 0.5f,
+                                          orient + M_PI);
+                        for (uint32 i = bracket.low; i <= bracket.high; i++)
+                        {
+                            if (forHorde)
+                                hordeHubsPerLevelCache[i].push_back(loc);
+
+                            if (forAlliance)
+                                allianceHubsPerLevelCache[i].push_back(loc);
+                            innkeepersCount++;
+                        }
                     }
                 }
             }
-            else if (creatureTemplate->npcflag & UNIT_NPC_FLAG_INNKEEPER)
+            // === BANKERS ===
+            else if (creatureTemplate->npcflag & UNIT_NPC_FLAG_BANKER &&
+                     creatureTemplate->npcflag != 135298 &&
+                     creatureTemplate->minlevel != 55 &&
+                     creatureTemplate->minlevel != 65 &&
+                     creatureTemplate->faction != 35 && creatureTemplate->faction != 474 &&
+                     creatureTemplate->faction != 69 && creatureTemplate->faction != 57 &&
+                     creatureTemplate->Entry != 30606 && creatureTemplate->Entry != 30608 &&
+                     creatureTemplate->Entry != 29282)
             {
-                if (zone2LevelBracket.find(areaId) == zone2LevelBracket.end())
-                    continue;
-
-                LevelBracket bracket = zone2LevelBracket[areaId];
-                WorldPosition loc(mapId, x + cos(orient) * 5.0f, y + sin(orient) * 5.0f, z + 0.5f, orient + M_PI);
-                for (uint32 i = bracket.low; i <= bracket.high; i++)
+                BankerLocation bLoc;
+                bLoc.loc = WorldLocation(mapId, x + cos(orient) * 6.0f, y + sin(orient) * 6.0f, z + 2.0f,
+                                         orient + M_PI);
+                bLoc.entry = templateEntry;
+                uint32 level = (creatureTemplate->minlevel + creatureTemplate->maxlevel + 1) / 2;
+                for (uint32 l = 1; l <= maxLevel; l++)
                 {
-                    if (forHorde)
-                        hordeHubsPerLevelCache[i].push_back(loc);
+                    // Bots 1-60 go to base game bankers (all have minlevel 30 or 45)
+                    if (l <=60 && level > 45)
+                        continue;
 
-                    if (forAlliance)
-                        allianceHubsPerLevelCache[i].push_back(loc);
-                    innkeepersCount++;
+                    // Bots 61-70 go to Shattrath bankers (all have minlevel 60 or 70)
+                    if ((l >=61 && l <=70) && (level < 60 || level > 70))
+                        continue;
+
+                    // Bots 71+ go to Dalaran bankers (all have minlevel 75)
+                    if ((l >=71) && level != 75)
+                        continue;
+
+                    bankerLocsPerLevelCache[(uint8)l].push_back(bLoc);
+                    bankerEntryToLocation[bLoc.entry] = bLoc.loc;
                 }
+                bankerCount++;
             }
-        }
-        // === BANKERS ===
-        else if (creatureTemplate->npcflag & UNIT_NPC_FLAG_BANKER &&
-                 creatureTemplate->npcflag != 135298 &&
-                 creatureTemplate->minlevel != 55 &&
-                 creatureTemplate->minlevel != 65 &&
-                 creatureTemplate->faction != 35 && creatureTemplate->faction != 474 &&
-                 creatureTemplate->faction != 69 && creatureTemplate->faction != 57 &&
-                 creatureTemplate->Entry != 30606 && creatureTemplate->Entry != 30608 &&
-                 creatureTemplate->Entry != 29282)
-        {
-            BankerLocation bLoc;
-            bLoc.loc = WorldLocation(mapId, x + cos(orient) * 6.0f, y + sin(orient) * 6.0f, z + 2.0f, orient + M_PI);
-            bLoc.entry = templateEntry;
-            uint32 level = (creatureTemplate->minlevel + creatureTemplate->maxlevel + 1) / 2;
-            for (uint32 l = 1; l <= maxLevel; l++)
-            {
-                // Bots 1-60 go to base game bankers (all have minlevel 30 or 45)
-                if (l <=60 && level > 45)
-                    continue;
-
-                // Bots 61-70 go to Shattrath bankers (all have minlevel 60 or 70)
-                if ((l >=61 && l <=70) && (level < 60 || level > 70))
-                    continue;
-
-                // Bots 71+ go to Dalaran bankers (all have minlevel 75)
-                if ((l >=71) && level != 75)
-                    continue;
-
-                bankerLocsPerLevelCache[(uint8)l].push_back(bLoc);
-                bankerEntryToLocation[bLoc.entry] = bLoc.loc;
-            }
-            bankerCount++;
         }
     }
 
     // Process temporary caches
-    for (auto const& [gridTuple, creatureDataList] : tempLocsCache)
+    for (auto const& [gridTuple, lootSpawns] : tempLocsCache)
     {
-        if (creatureDataList.size() >= 2)
+        if (lootSpawns.size() >= 2)
         {
-            CreatureTemplate const* creatureTemplate = sObjectMgr->GetCreatureTemplate(creatureDataList[0].id);
-            uint32 level = (creatureTemplate->minlevel + creatureTemplate->maxlevel + 1) / 2;
+            uint32 const level = lootSpawns[0].level;
 
             std::vector<WorldPosition> spawns;
-            spawns.reserve(creatureDataList.size());
-            for (CreatureData const& creatureData : creatureDataList)
-                spawns.emplace_back(std::get<0>(gridTuple), creatureData.posX, creatureData.posY, creatureData.posZ);
+            spawns.reserve(lootSpawns.size());
+            for (LootSpawn const& lootSpawn : lootSpawns)
+                spawns.emplace_back(std::get<0>(gridTuple), lootSpawn.data->posX, lootSpawn.data->posY,
+                                    lootSpawn.data->posZ);
 
             // A real spawn, not the grid key * 50, which can be up to 25 yd in the air or underground.
             WorldLocation const loc = WorldPosition(spawns, WP_MEAN_CENTROID);
@@ -4983,6 +5024,7 @@ void TravelMgr::PrepareQuestGiverTeleportIndex()
     for (size_t i = sGameEventMgr->GetEventMap().size(); i < eventCreatureGuids.size(); ++i)
         eventSpawns.insert(eventCreatureGuids[i].begin(), eventCreatureGuids[i].end());
 
+    std::vector<uint32> giverEntries;  // reused, a spawn can roll several giver entries
     for (auto const& [guid, creData] : sObjectMgr->GetAllCreatureData())
     {
         if (eventSpawns.count(guid))
@@ -4992,66 +5034,73 @@ void TravelMgr::PrepareQuestGiverTeleportIndex()
                       creData.mapid) == sPlayerbotAIConfig.RandomBotMaps.end())
             continue;
 
-        CreatureTemplate const* creatureTemplate = sObjectMgr->GetCreatureTemplate(creData.id);
-        if (!creatureTemplate)
-            continue;
-
-        auto const& relations = sObjectMgr->GetCreatureQuestRelationBounds(creData.id);
-        if (relations.first == relations.second)
-            continue;
-
-        // Team filter from the giver's hostileMask (same idiom as PrepareDestinationCache).
-        FactionTemplateEntry const* factionEntry = sFactionTemplateStore.LookupEntry(creatureTemplate->faction);
-        if (!factionEntry)
-            continue;  // invalid faction template - skip defensively
-        bool forAlliance = !(factionEntry->hostileMask & 2);
-        bool forHorde = !(factionEntry->hostileMask & 4);
-        if (!forAlliance && !forHorde)
-            continue;
-
-        for (auto it = relations.first; it != relations.second; ++it)
-        {
-            auto const* quest = sObjectMgr->GetQuestTemplate(it->second);
-            if (!quest)
-                continue;
-
-            // Static worth/capable parts are baked out; level and core checks run at call time.
-            if (quest->IsRepeatable() || quest->IsSeasonal())
-                continue;
-            if (quest->GetType() != 0 || quest->GetSuggestedPlayers() >= 2)
-                continue;
-
-            QuestGiverTeleportCandidate cand;
-            cand.questId = it->second;
-            cand.giverEntry = creData.id;
-
-            // ~5y in front of the spawn, facing it (same offset idiom as the other hubs).
-            float o = creData.orientation;
-            cand.loc = WorldLocation(creData.mapid,
+        // ~5y in front of the spawn, facing it (same offset idiom as the other hubs).
+        float o = creData.orientation;
+        WorldLocation const giverLoc(creData.mapid,
                                      creData.posX + cos(o) * 5.0f,
                                      creData.posY + sin(o) * 5.0f,
                                      creData.posZ + 0.5f,
                                      o + M_PI);
 
-            int32 qLevel = quest->GetQuestLevel();
-            cand.questLevel = (qLevel > 0) ? (uint16)qLevel : 0;
-            cand.allowableRaces = quest->GetAllowableRaces();
-            cand.requiredClasses = quest->GetRequiredClasses();
+        giverEntries.clear();
+        PlayerbotSpawn::AppendEntries(creData, giverEntries);
 
-            // Unknown quest levels span to maxLevel and are pruned at call time by CanTakeQuest.
-            uint32 lo = quest->GetMinLevel() > 0 ? quest->GetMinLevel() : 1;
-            int32 hi = (qLevel > 0) ? (qLevel + window) : (int32)maxLevel;
-            for (uint32 level = lo; level <= maxLevel && (int32)level <= hi; ++level)
+        for (uint32 giverEntry : giverEntries)
+        {
+            CreatureTemplate const* creatureTemplate = sObjectMgr->GetCreatureTemplate(giverEntry);
+            if (!creatureTemplate)
+                continue;
+
+            auto const& relations = sObjectMgr->GetCreatureQuestRelationBounds(giverEntry);
+            if (relations.first == relations.second)
+                continue;
+
+            // Team filter from the giver's hostileMask (same idiom as PrepareDestinationCache).
+            FactionTemplateEntry const* factionEntry = sFactionTemplateStore.LookupEntry(creatureTemplate->faction);
+            if (!factionEntry)
+                continue;  // invalid faction template - skip defensively
+            bool forAlliance = !(factionEntry->hostileMask & 2);
+            bool forHorde = !(factionEntry->hostileMask & 4);
+            if (!forAlliance && !forHorde)
+                continue;
+
+            for (auto it = relations.first; it != relations.second; ++it)
             {
-                if (forAlliance)
+                auto const* quest = sObjectMgr->GetQuestTemplate(it->second);
+                if (!quest)
+                    continue;
+
+                // Static worth/capable parts are baked out; level and core checks run at call time.
+                if (quest->IsRepeatable() || quest->IsSeasonal())
+                    continue;
+                if (quest->GetType() != 0 || quest->GetSuggestedPlayers() >= 2)
+                    continue;
+
+                QuestGiverTeleportCandidate cand;
+                cand.questId = it->second;
+                cand.giverEntry = giverEntry;
+                cand.loc = giverLoc;
+
+                int32 qLevel = quest->GetQuestLevel();
+                cand.questLevel = (qLevel > 0) ? (uint16)qLevel : 0;
+                cand.allowableRaces = quest->GetAllowableRaces();
+                cand.requiredClasses = quest->GetRequiredClasses();
+
+                // Unknown quest levels span to maxLevel and are pruned at call time by CanTakeQuest.
+                uint32 lo = quest->GetMinLevel() > 0 ? quest->GetMinLevel() : 1;
+                int32 hi = (qLevel > 0) ? (qLevel + window) : (int32)maxLevel;
+                for (uint32 level = lo; level <= maxLevel && (int32)level <= hi; ++level)
                 {
-                    questGiverTeleportIndex[level][TEAM_ALLIANCE].push_back(cand);
-                    ++candidateCount;
-                }
-                if (forHorde)
-                {
-                    questGiverTeleportIndex[level][TEAM_HORDE].push_back(cand);
-                    ++candidateCount;
+                    if (forAlliance)
+                    {
+                        questGiverTeleportIndex[level][TEAM_ALLIANCE].push_back(cand);
+                        ++candidateCount;
+                    }
+                    if (forHorde)
+                    {
+                        questGiverTeleportIndex[level][TEAM_HORDE].push_back(cand);
+                        ++candidateCount;
+                    }
                 }
             }
         }

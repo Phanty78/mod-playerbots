@@ -69,6 +69,9 @@ private:
 
     entryQuestRelationMap relationMap;
 
+    // Scratch list of the entries a spawn can hold, reused for every creature.
+    std::vector<uint32> spawnEntries;
+
     questGuidpMap data;
 };
 

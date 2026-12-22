@@ -39,6 +39,7 @@
 #include "RandomPlayerbotFactory.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
+#include "SpawnEntryUtil.h"
 #include "Timer.h"
 #include "TravelMgr.h"
 #include "Unit.h"
@@ -1029,11 +1030,18 @@ void RandomPlayerbotMgr::LoadBattleMastersCache()
     } while (result->NextRow());
 
     // Resolve every entry to its first spawn once; 0 marks entries with no static spawn.
+    std::vector<uint32> spawnEntries;
     for (auto const& [spawnId, creatureData] : sObjectMgr->GetAllCreatureData())
     {
-        auto spawnIt = BattleMasterSpawnIds.find(creatureData.id);
-        if (spawnIt != BattleMasterSpawnIds.end() && !spawnIt->second)
-            spawnIt->second = spawnId;
+        spawnEntries.clear();
+        PlayerbotSpawn::AppendEntries(creatureData, spawnEntries);
+
+        for (uint32 spawnEntry : spawnEntries)
+        {
+            auto spawnIt = BattleMasterSpawnIds.find(spawnEntry);
+            if (spawnIt != BattleMasterSpawnIds.end() && !spawnIt->second)
+                spawnIt->second = spawnId;
+        }
     }
 
     uint32 count = 0;
@@ -3702,7 +3710,7 @@ CreatureData const* RandomPlayerbotMgr::GetCreatureDataByEntry(uint32 entry)
     if (entry != 0)
     {
         for (auto const& itr : sObjectMgr->GetAllCreatureData())
-            if (itr.second.id == entry)
+            if (PlayerbotSpawn::HasEntry(itr.second, entry))
                 return &itr.second;
     }
 

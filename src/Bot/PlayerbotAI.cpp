@@ -49,6 +49,7 @@
 #include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "SocialMgr.h"
+#include "SpawnEntryUtil.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -2809,7 +2810,7 @@ uint32 GetCreatureIdForCreatureTemplateId(uint32 creatureTemplateId)
     // Map-thread safe: resolve from memory, never the world DB.
     for (auto const& [spawnId, creatureData] : sObjectMgr->GetAllCreatureData())
     {
-        if (creatureData.id == creatureTemplateId)
+        if (PlayerbotSpawn::HasEntry(creatureData, creatureTemplateId))
             return spawnId;
     }
 
