@@ -4769,20 +4769,17 @@ bool PlayerbotAI::HasPlayerNearby(WorldPosition* pos, float range)
     float sqRange = range * range;
     for (auto& player : sRandomPlayerbotMgr.GetPlayers())
     {
-        if (!player->IsGameMaster() || player->isGMVisible())
+        if (player->GetMapId() != bot->GetMapId())
+            continue;
+
+        if (pos->sqDistance(WorldPosition(player)) < sqRange)
+            return true;
+
+        WorldObject* viewObj = player->GetViewpoint();
+        if (viewObj && viewObj != player)
         {
-            if (player->GetMapId() != bot->GetMapId())
-                continue;
-
-            if (pos->sqDistance(WorldPosition(player)) < sqRange)
+            if (pos->sqDistance(WorldPosition(viewObj)) < sqRange)
                 return true;
-
-            WorldObject* viewObj = player->GetViewpoint();
-            if (viewObj && viewObj != player)
-            {
-                if (pos->sqDistance(WorldPosition(viewObj)) < sqRange)
-                    return true;
-            }
         }
     }
 
@@ -4854,18 +4851,16 @@ bool PlayerbotAI::AllowActive(ActivityType activityType)
             if (!player || player->GetMapId() != botMapId)
                 continue;
 
-            bool isGM = player->IsGameMaster();
-
             // map check
-            if (checkMap && !(isGM && !player->IsVisible()))
+            if (checkMap)
                 return true;
 
             // zone check
-            if (checkZone && !(isGM && !player->IsVisible()) && player->GetZoneId() == botZoneId)
+            if (checkZone && player->GetZoneId() == botZoneId)
                 return true;
 
             // radius check
-            if (checkRadius && (!isGM || player->isGMVisible()))
+            if (checkRadius)
             {
                 if (botPos.sqDistance(WorldPosition(player)) < sqRange)
                     return true;

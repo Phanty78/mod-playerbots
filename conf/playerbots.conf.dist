@@ -757,7 +757,7 @@ Playerbots.RandomBotMaxLevel = 80
 Playerbots.SyncLevelWithPlayers = 0
 
 # Concentrate randombots teleporting into level-appropriate open-world zones that hold a real
-# (non-GM) player. Falls back to normal teleporting behaviour when no player's zone matches.
+# player (GM included). Falls back to normal teleporting behaviour when no player's zone matches.
 # A zone also counts when the bot is within RandomBotTeleLowerLevel / RandomBotTeleHigherLevel levels
 # of its level range. Best paired with Playerbots.SyncLevelWithPlayers.
 # Default: 0 (disabled)

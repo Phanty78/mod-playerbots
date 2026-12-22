@@ -1532,9 +1532,6 @@ void RandomPlayerbotMgr::CheckPlayers()
     {
         Player* player = *i;
 
-        if (player->IsGameMaster())
-            continue;
-
         // if (player->GetSession()->GetSecurity() > SEC_PLAYER)
         //     continue;
 
@@ -2061,9 +2058,9 @@ void RandomPlayerbotMgr::RandomTeleportForLevel(Player* bot)
 }
 
 // Returns the subset of teleport locations that lie in a zone currently occupied by a real
-// (non-GM) player, so random bots can be gathered where players actually are. Returns an empty
-// vector when no player is online or none of the locations match, letting the caller fall back
-// to the default world-wide behaviour.
+// player (GM included), so random bots can be gathered where players actually are. Returns an
+// empty vector when no player is online or none of the locations match, letting the caller fall
+// back to the default world-wide behaviour.
 std::vector<WorldLocation> RandomPlayerbotMgr::GetPlayerZoneTeleportLocations(std::vector<WorldLocation> const& locs,
                                                                               Player* bot)
 {
@@ -2162,7 +2159,7 @@ void RandomPlayerbotMgr::UpdatePlayerZones()
 
     for (Player* player : players)
     {
-        if (!player || !player->IsInWorld() || player->IsGameMaster())
+        if (!player || !player->IsInWorld())
             continue;
 
         if (!IsRealPlayer(player) && !IsSelfBot(player))
