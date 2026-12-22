@@ -255,6 +255,7 @@ public:
 
     bool RandomBotJoinBG;
     bool RandomBotAutoJoinBG;
+    bool RandomBotAutoJoinBGFromPlayers;
 
     std::string RandomBotAutoJoinICBrackets;
     std::string RandomBotAutoJoinEYBrackets;
@@ -506,6 +507,8 @@ public:
     std::vector<LevelBracketConfig> LevelBracketsHorde;
     bool LevelBracketsDynamicDistribution;
     float LevelBracketsRealPlayerWeight;
+    bool LevelBracketsPlayerBracketsOnly;
+    uint32 LevelBracketsPlayerBracketRange;
     bool LevelBracketsSyncFactions;
 
     // Random bot level reset (reset random bots reaching max level). See RandomBotLevelMgr.

@@ -926,6 +926,18 @@ Playerbots.LevelBrackets.NumRanges = 9
 # Default: 0 (disabled)
 Playerbots.LevelBrackets.Dynamic.UseDynamicDistribution = 0
 
+# Restrict dynamic distribution to brackets containing real players. Requires
+# Playerbots.LevelBrackets.Dynamic.UseDynamicDistribution. When no real player is online, the
+# normal dynamic distribution is kept. If the restriction would leave a faction without any valid
+# bracket, that faction keeps its normal dynamic weights.
+# Default: 0 (disabled)
+Playerbots.LevelBrackets.Dynamic.PlayerBracketsOnly = 0
+
+# Number of adjacent brackets added on each side of a bracket containing a real player when
+# PlayerBracketsOnly is enabled. Values above Playerbots.LevelBrackets.NumRanges are clamped.
+# Range: 0-255 (0 = only the brackets containing real players)
+Playerbots.LevelBrackets.Dynamic.PlayerBracketRange = 0
+
 # Controls how much extra weight is given to brackets (level ranges) that contain real (non-bot)
 # players, when dynamic distribution is enabled. The higher this value, the more bots move to the
 # same level brackets where real players are found, but the effect is gentle, not extreme. A value
@@ -1684,6 +1696,12 @@ Playerbots.AllowBattlegroundCommands = 0
 
 # Enable auto-joining of battlegrounds - have bots start battlegrounds and arenas on their own
 Playerbots.RandomBotAutoJoinBG = 0
+
+# Restrict automatic battleground queue creation to the level brackets containing real players.
+# The configured bracket lists below are ignored while this is enabled. No automatic battleground
+# queues are created when no real player is online. The per-bracket counts below still apply.
+# Default: 0 (use the configured bracket lists)
+Playerbots.RandomBotAutoJoinBGFromPlayers = 0
 
 # Required Configuration for RandomBotAutoJoinBG
 #

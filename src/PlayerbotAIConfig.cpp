@@ -406,6 +406,8 @@ bool PlayerbotAIConfig::Initialize()
 
     RandomBotJoinBG = sConfigMgr->GetOption<bool>("Playerbots.RandomBotJoinBG", true);
     RandomBotAutoJoinBG = sConfigMgr->GetOption<bool>("Playerbots.RandomBotAutoJoinBG", false);
+    RandomBotAutoJoinBGFromPlayers =
+        sConfigMgr->GetOption<bool>("Playerbots.RandomBotAutoJoinBGFromPlayers", false);
 
     RandomBotAutoJoinArenaBracket = sConfigMgr->GetOption<int32>("Playerbots.RandomBotAutoJoinArenaBracket", 14);
 
@@ -850,6 +852,10 @@ void PlayerbotAIConfig::LoadRandomBotLevelConfig()
         sConfigMgr->GetOption<bool>("Playerbots.LevelBrackets.Dynamic.UseDynamicDistribution", false);
     LevelBracketsRealPlayerWeight =
         sConfigMgr->GetOption<float>("Playerbots.LevelBrackets.Dynamic.RealPlayerWeight", 1.0f);
+    LevelBracketsPlayerBracketsOnly =
+        sConfigMgr->GetOption<bool>("Playerbots.LevelBrackets.Dynamic.PlayerBracketsOnly", false);
+    LevelBracketsPlayerBracketRange =
+        sConfigMgr->GetOption<uint32>("Playerbots.LevelBrackets.Dynamic.PlayerBracketRange", 0);
     LevelBracketsSyncFactions = sConfigMgr->GetOption<bool>("Playerbots.LevelBrackets.Dynamic.SyncFactions", false);
     LevelBracketsIgnoreFriendListed = sConfigMgr->GetOption<bool>("Playerbots.LevelBrackets.IgnoreFriendListed", true);
     LevelBracketsFlaggedProcessLimit =

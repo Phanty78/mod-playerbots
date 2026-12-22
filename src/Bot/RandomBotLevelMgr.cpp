@@ -636,6 +636,56 @@ void RandomBotLevelMgr::RunLevelBracketsDistribution()
             }
         }
 
+        // Optionally exclude every bracket that has no real player, with an optional margin of
+        // adjacent brackets. If the restriction would leave a faction with no valid bracket at
+        // all, keep its normal dynamic weights so the configuration cannot strand its bots.
+        if (sPlayerbotAIConfig.LevelBracketsPlayerBracketsOnly && totalAllianceReal + totalHordeReal > 0)
+        {
+            std::vector<int> combinedRealCounts(_numRanges, 0);
+            for (uint8 i = 0; i < _numRanges; ++i)
+                combinedRealCounts[i] = allianceRealCounts[i] + hordeRealCounts[i];
+
+            uint32 const bracketRange =
+                std::min<uint32>(sPlayerbotAIConfig.LevelBracketsPlayerBracketRange, _numRanges);
+            std::vector<bool> allowed(_numRanges, false);
+            for (uint8 i = 0; i < _numRanges; ++i)
+            {
+                if (!combinedRealCounts[i])
+                    continue;
+
+                int const lower = std::max(0, static_cast<int>(i) - static_cast<int>(bracketRange));
+                int const upper =
+                    std::min(static_cast<int>(_numRanges) - 1, static_cast<int>(i) + static_cast<int>(bracketRange));
+                for (int j = lower; j <= upper; ++j)
+                    allowed[j] = true;
+            }
+
+            auto restrictWeights = [&allowed, this](std::vector<float>& weights)
+            {
+                bool hasAllowedBracket = false;
+                for (uint8 i = 0; i < _numRanges; ++i)
+                {
+                    if (allowed[i] && weights[i] > 0.0f)
+                    {
+                        hasAllowedBracket = true;
+                        break;
+                    }
+                }
+
+                if (!hasAllowedBracket)
+                    return;
+
+                for (uint8 i = 0; i < _numRanges; ++i)
+                {
+                    if (!allowed[i])
+                        weights[i] = 0.0f;
+                }
+            };
+
+            restrictWeights(allianceWeights);
+            restrictWeights(hordeWeights);
+        }
+
         ApplyBracketWeights(_allianceRanges, allianceWeights);
         ApplyBracketWeights(_hordeRanges, hordeWeights);
 

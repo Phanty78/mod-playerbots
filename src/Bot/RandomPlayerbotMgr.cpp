@@ -1356,11 +1356,38 @@ void RandomPlayerbotMgr::CheckBgQueue()
         uint32 randomBotAutoJoinBGABCount = sPlayerbotAIConfig.RandomBotAutoJoinBGABCount;
         uint32 randomBotAutoJoinBGWSCount = sPlayerbotAIConfig.RandomBotAutoJoinBGWSCount;
 
-        std::vector<uint32> icBrackets = parseBrackets(sPlayerbotAIConfig.RandomBotAutoJoinICBrackets);
-        std::vector<uint32> eyBrackets = parseBrackets(sPlayerbotAIConfig.RandomBotAutoJoinEYBrackets);
-        std::vector<uint32> avBrackets = parseBrackets(sPlayerbotAIConfig.RandomBotAutoJoinAVBrackets);
-        std::vector<uint32> abBrackets = parseBrackets(sPlayerbotAIConfig.RandomBotAutoJoinABBrackets);
-        std::vector<uint32> wsBrackets = parseBrackets(sPlayerbotAIConfig.RandomBotAutoJoinWSBrackets);
+        auto autoJoinBrackets = [&](BattlegroundTypeId bgTypeId, std::string const& configuredBrackets)
+        {
+            if (!sPlayerbotAIConfig.RandomBotAutoJoinBGFromPlayers)
+                return parseBrackets(configuredBrackets);
+
+            std::set<uint32> brackets;
+            if (Battleground* bg = sBattlegroundMgr->GetBattlegroundTemplate(bgTypeId))
+            {
+                uint32 const mapId = bg->GetMapId();
+                for (Player* player : players)
+                {
+                    if (!IsRealPlayer(player) || !player->IsInWorld())
+                        continue;
+
+                    if (PvPDifficultyEntry const* pvpDiff = GetBattlegroundBracketByLevel(mapId, player->GetLevel()))
+                        brackets.insert(pvpDiff->GetBracketId());
+                }
+            }
+
+            return std::vector<uint32>(brackets.begin(), brackets.end());
+        };
+
+        std::vector<uint32> icBrackets =
+            autoJoinBrackets(BATTLEGROUND_IC, sPlayerbotAIConfig.RandomBotAutoJoinICBrackets);
+        std::vector<uint32> eyBrackets =
+            autoJoinBrackets(BATTLEGROUND_EY, sPlayerbotAIConfig.RandomBotAutoJoinEYBrackets);
+        std::vector<uint32> avBrackets =
+            autoJoinBrackets(BATTLEGROUND_AV, sPlayerbotAIConfig.RandomBotAutoJoinAVBrackets);
+        std::vector<uint32> abBrackets =
+            autoJoinBrackets(BATTLEGROUND_AB, sPlayerbotAIConfig.RandomBotAutoJoinABBrackets);
+        std::vector<uint32> wsBrackets =
+            autoJoinBrackets(BATTLEGROUND_WS, sPlayerbotAIConfig.RandomBotAutoJoinWSBrackets);
 
         // Check both bgInstanceCount / bgInstances.size
         // to help counter against potentional inconsistencies
